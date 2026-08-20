@@ -1,4 +1,3 @@
-import gc
 import multiprocessing
 import subprocess
 from utils.Manager import manager
@@ -81,12 +80,12 @@ def load_model_and_tokenizer(checkpoint: str):
     model.eval()
     return model, tokenizer
 
-def make_dvfs_process(dvfs, shm_name, shm_size, log_dir, num_model_layers, lock, log_data):
+def make_dvfs_process(dvfs, shm_name, shm_size, log_dir, num_model_layers, lock, log_data, seed):
     stop_event = Event()
 
     if dvfs == "pelm":
         from PELM import pelm_dqn
-        p = Process(target=pelm_dqn.run, args=(shm_size, shm_name, log_dir, stop_event, num_model_layers, lock, log_data))
+        p = Process(target=pelm_dqn.run, args=(shm_size, shm_name, log_dir, stop_event, num_model_layers, lock, log_data, seed))
     else:
         raise Exception(f"Unsupported DVFS method: {dvfs}")
     return p, stop_event
@@ -131,7 +130,7 @@ def main(args):
     np.copyto(shared_arr, arr)
     shared_arr[:] = 0
     lock = Lock()
-    dvfs_proc, stop_dvfs = make_dvfs_process(args.dvfs, shm.name, arr.size, log_dir, len(model.model.layers), lock, args.log_data)
+    dvfs_proc, stop_dvfs = make_dvfs_process(args.dvfs, shm.name, arr.size, log_dir, len(model.model.layers), lock, args.log_data, args.seed)
 
     evaluation_set = []
     # data
@@ -169,10 +168,6 @@ def main(args):
         # run sample
         for sp_id, sample in enumerate(tqdm(evaluation_set)):
             shared_arr[0] = sp_id
-            shared_arr[1] = 5  # speed list pointer start
-            shared_arr[5:45] = 0  # reset speed list
-            shared_arr[45] = 0  # reset speed list full flag
-            shared_arr[46] = 0  # reset lpat
 
             prompt = sample.input
             if args.dvfs == "pelm":
@@ -213,8 +208,6 @@ def main(args):
                     
                     json.dump(data, f, ensure_ascii=False)
                     f.write('\n')
-            gc.collect()
-            torch.cuda.empty_cache()
     finally:
         stop_dvfs.set()
         dvfs_proc.join()

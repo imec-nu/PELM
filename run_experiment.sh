@@ -3,7 +3,7 @@
 
 MODEL_SET="facebook/layerskip-llama3.2-1B facebook/layerskip-llama3-8B facebook/layerskip-llama2-13B" # 
 DVFS_SET="pelm"
-FAN_SPEED_SET="26 38 51 64"
+FAN_SPEED_SET="64 51 38 26"
 SEED_SET="42"
 
 

@@ -36,7 +36,11 @@ names = [
     "speed_score", "heat_score", "util_penalty", "vd_reward", "temp_penalty", "slope_penalty", "power_penalty",
 ]
 
-def run(shm_size, shm_name, log_dir, stop_dvfs, num_model_layers, lock, log_data):
+def run(shm_size, shm_name, log_dir, stop_dvfs, num_model_layers, lock, log_data, seed):
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+
     TARGET_SPEED = 6 if num_model_layers >32 else 10 if num_model_layers >16 else 25
     WARN_TEMP = 70
 
@@ -97,7 +101,7 @@ def run(shm_size, shm_name, log_dir, stop_dvfs, num_model_layers, lock, log_data
             ac_time_start = time.time()
             action_dict = agent.get_action(state)
             ac_time_end = time.time()
-            print(f"Action selection time: {ac_time_end - ac_time_start:.6f}s")
+            # print(f"Action selection time: {ac_time_end - ac_time_start:.6f}s")
             # update action
             # TODO
             m.set_cpu_freq(0, int(action_dict['cpu_f0']))
@@ -171,7 +175,7 @@ def run(shm_size, shm_name, log_dir, stop_dvfs, num_model_layers, lock, log_data
             tr_time_start = time.time()
             agent.train_network()
             tr_time_end = time.time()
-            print(f"Training time: {tr_time_end - tr_time_start:.6f}s on {len(agent.buffer.buf)} samples")
+            # print(f"Training time: {tr_time_end - tr_time_start:.6f}s on {len(agent.buffer.buf)} samples")
             
             # next state
             state = next_state

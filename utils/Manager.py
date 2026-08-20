@@ -27,6 +27,45 @@ fan_speed_list = [0, 51, 102, 153, 204, 255]
 # dev=$(ls /sys/bus/platform/drivers/pwm-fan | grep pwm-fan | head -1)
 # echo $dev | sudo tee /sys/bus/platform/drivers/pwm-fan/unbind
 CORES_PER_CLUSTER = 4
+GPU_FREQ_BACKEND_ENV = 'PELM_GPU_FREQ_BACKEND'
+GPU_DEVFREQ_ROOT = '/sys/devices/platform/gpu.0/devfreq/17000000.gpu'
+
+
+@dataclass(frozen=True)
+class GPUFreqBackend:
+    read_path: str
+    write_paths: tuple[str, ...]
+
+
+GPU_FREQ_BACKENDS = {
+    'devfreq': GPUFreqBackend(
+        read_path=f'{GPU_DEVFREQ_ROOT}/cur_freq',
+        # Preserve the original PELM write order and behavior.
+        write_paths=(
+            f'{GPU_DEVFREQ_ROOT}/userspace/set_freq',
+            f'{GPU_DEVFREQ_ROOT}/max_freq',
+            f'{GPU_DEVFREQ_ROOT}/min_freq',
+        ),
+    ),
+    'bpmp': GPUFreqBackend(
+        read_path='/sys/kernel/debug/bpmp/debug/clk/gpusysclk/rate',
+        write_paths=(
+            '/sys/kernel/debug/bpmp/debug/clk/gpusysclk/rate',
+            '/sys/kernel/debug/bpmp/debug/clk/gpc0clk/rate',
+            '/sys/kernel/debug/bpmp/debug/clk/gpc1clk/rate',
+        ),
+    ),
+}
+
+
+def _read_sysfs(path):
+    with open(path, 'r') as f:
+        return f.read().strip()
+
+
+def _write_sysfs(path, value):
+    with open(path, 'w') as f:
+        f.write(str(value))
 
 def fan_manual_ctr(enable):
     subprocess.run(["sudo", "systemctl", "stop" if enable==True else "start", "nvfancontrol"])
@@ -50,6 +89,32 @@ class manager:
         self.cpu_freq_list = get_cpu_avai_freq()
         self.gpu_freq_list = get_gpu_avai_freq()
         self.cpu_list = get_proc_list()
+        self.gpu_freq_backend = os.environ.get(
+            GPU_FREQ_BACKEND_ENV, 'devfreq'
+        ).strip().lower()
+        if self.gpu_freq_backend not in GPU_FREQ_BACKENDS:
+            raise ValueError(
+                f'{GPU_FREQ_BACKEND_ENV} must be one of '
+                f'{tuple(GPU_FREQ_BACKENDS)}, got {self.gpu_freq_backend!r}'
+            )
+        self._gpu_freq_backend = GPU_FREQ_BACKENDS[self.gpu_freq_backend]
+        backend_paths = (
+            self._gpu_freq_backend.read_path,
+            *self._gpu_freq_backend.write_paths,
+        )
+        missing_paths = [path for path in backend_paths if not os.path.exists(path)]
+        if missing_paths:
+            mount_hint = ''
+            if self.gpu_freq_backend == 'bpmp':
+                mount_hint = (
+                    ' Bind-mount host /sys into the privileged container '
+                    '(for example, `-v /sys:/sys:rw`).'
+                )
+            raise RuntimeError(
+                f'{self.gpu_freq_backend} GPU frequency backend requested, '
+                f'but control nodes are unavailable: {missing_paths}.'
+                f'{mount_hint}'
+            )
         self.prev_cpu_stat = self.read_cpu_stat()
         self.last_read_time_cpu = time.time()
         self.prev_thermal_stat = manager.read_temp()
@@ -67,10 +132,8 @@ class manager:
                 f.write('userspace')
                 print(f'[cpu{i}]Set userspace ', end="")
                 f.close()
-        gpu_fname='/sys/devices/platform/gpu.0/devfreq/17000000.gpu/governor'
-        with open(gpu_fname,'w') as f:
-            f.write('userspace')
-            print('[gpu]Set userspace')
+        _write_sysfs(f'{GPU_DEVFREQ_ROOT}/governor', 'userspace')
+        print('[gpu]Set userspace')
 
     def setdefault(self):
         for i in self.cpu_list:
@@ -78,16 +141,10 @@ class manager:
                 f.write('schedutil')
                 # print(f'[cpu{i}]Set \'schedutil\'',end="")
                 f.close()
-        gpu_fname = '/sys/devices/platform/gpu.0/devfreq/17000000.gpu/max_freq'
-        with open(gpu_fname, 'w') as f:
-            f.write(f'{max(self.gpu_freq_list)}')
-        gpu_fname = '/sys/devices/platform/gpu.0/devfreq/17000000.gpu/min_freq'
-        with open(gpu_fname, 'w') as f:
-            f.write(f'{min(self.gpu_freq_list)}')
-        fname='/sys/devices/platform/gpu.0/devfreq/17000000.gpu/governor'
-        with open(fname,'w') as f:
-            f.write('nvhost_podgov')
-            # print('[gpu]nvhost_podgov')
+        _write_sysfs(f'{GPU_DEVFREQ_ROOT}/max_freq', max(self.gpu_freq_list))
+        _write_sysfs(f'{GPU_DEVFREQ_ROOT}/min_freq', min(self.gpu_freq_list))
+        _write_sysfs(f'{GPU_DEVFREQ_ROOT}/governor', 'nvhost_podgov')
+        # print('[gpu]nvhost_podgov')
 
     def output_governor(self):
         for i in self.cpu_list:
@@ -95,10 +152,8 @@ class manager:
             with open(fname, 'r') as f:
                 governor = f.read().strip()
                 # print(f'[cpu{i}]Current governor: {governor}')
-        gpu_fname = '/sys/devices/platform/gpu.0/devfreq/17000000.gpu/governor'
-        with open(gpu_fname, 'r') as f:
-            governor = f.read().strip()
-            # print(f'[gpu]Current governor: {governor}')
+        governor = _read_sysfs(f'{GPU_DEVFREQ_ROOT}/governor')
+        # print(f'[gpu]Current governor: {governor}')
 
     def get_cpu_cur_freq(self):
         cpu_cur_freq_list = []
@@ -111,11 +166,8 @@ class manager:
         return cpu_cur_freq_list
 
     def get_gpu_cur_freq(self):
-        fname = '/sys/devices/platform/gpu.0/devfreq/17000000.gpu/cur_freq'
-        with open(fname, 'r') as f:
-            cur_freq = f.read().strip()
-            freq_id = self.gpu_freq_list.index(int(cur_freq))
-        return freq_id
+        cur_freq = int(_read_sysfs(self._gpu_freq_backend.read_path))
+        return self.gpu_freq_list.index(cur_freq)
     
     def get_fan_pwm(self):
         fname = '/sys/devices/platform/pwm-fan/hwmon/hwmon0/pwm1'
@@ -268,15 +320,9 @@ class manager:
     def set_gpu_freq(self, freq_id):
         if freq_id < 0 or freq_id >= len(self.gpu_freq_list):
             raise ValueError(f"Invalid frequency ID for GPU: {freq_id}")
-        fname = '/sys/devices/platform/gpu.0/devfreq/17000000.gpu/userspace/set_freq'
-        with open(fname, 'w') as f:
-            f.write(f'{self.gpu_freq_list[freq_id]}')
-        fname = '/sys/devices/platform/gpu.0/devfreq/17000000.gpu/max_freq'
-        with open(fname, 'w') as f:
-            f.write(f'{self.gpu_freq_list[freq_id]}')
-        fname = '/sys/devices/platform/gpu.0/devfreq/17000000.gpu/min_freq'
-        with open(fname, 'w') as f:
-            f.write(f'{self.gpu_freq_list[freq_id]}')
+        target_freq = self.gpu_freq_list[freq_id]
+        for path in self._gpu_freq_backend.write_paths:
+            _write_sysfs(path, target_freq)
         # print(f'[gpu] Set clock {self.gpu_freq_list[freq_id]}')
 
 
