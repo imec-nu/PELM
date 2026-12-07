@@ -123,7 +123,9 @@ def main(args):
         tokenizer=tokenizer,
         generation_strategy=generation_strategy
     )
-
+    for dataset_name in DATASET_SET:
+        config = GenerationConfig(stop_words=STOP_WORDS[dataset_name])
+        generator.create_stopping_criteria(config)  
     arr = np.arange(47, dtype=np.float64)
     shm = shared_memory.SharedMemory(create=True, size=arr.nbytes)
     shared_arr = np.ndarray(arr.shape, dtype=arr.dtype, buffer=shm.buf) #0: sample_id, 1: speed_list_ptr, 2: E, 3: S, 4: D 5-44: speed_list 45:list_full 46: lpat

@@ -99,6 +99,7 @@ class HuggingfaceLlamaGenerator:
         self.tokenizer = tokenizer
         self.model = model
         self.generation_strategy = generation_strategy
+        self.stop_string_criteria = {}
 
     def create_logits_processors(
             self,
@@ -116,7 +117,12 @@ class HuggingfaceLlamaGenerator:
     ) -> transformers.StoppingCriteriaList:
         stopping_criteria: transformers.StoppingCriteriaList = transformers.StoppingCriteriaList()
         if generation_config.stop_words:
-            stopping_criteria.append(transformers.StopStringCriteria(self.tokenizer, generation_config.stop_words))
+            key = tuple(generation_config.stop_words)
+            if key not in self.stop_string_criteria:
+                self.stop_string_criteria[key] = transformers.StopStringCriteria(
+                    self.tokenizer, generation_config.stop_words
+                )
+            stopping_criteria.append(self.stop_string_criteria[key])
         stopping_criteria.append(RepetitionStoppingCriteria(self.tokenizer))
         return stopping_criteria
 
